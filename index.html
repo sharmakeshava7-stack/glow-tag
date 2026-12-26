@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Glow Tag</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+body{font:16px system-ui,sans-serif;background:#171233;color:#fff;height:100vh;height:100dvh;overflow:hidden}
+video,#flash{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#flash{pointer-events:none;opacity:0}
+.screen{position:fixed;inset:0;overflow:auto;padding:max(24px,env(safe-area-inset-top)) 24px;display:flex;flex-direction:column;gap:14px;max-width:460px;margin:auto}
+h1{font-size:52px;font-style:italic;font-weight:900}
+input,button{font:inherit;font-weight:700;border:0;border-radius:6px;padding:14px}
+input{background:#fff;color:#171233;user-select:text}
+button{background:#ffe14d;color:#171233}
+#game{position:fixed;inset:0;display:none}
+.bar{position:absolute;left:12px;right:12px;background:#171233cc;padding:10px;border-radius:8px}
+#top{top:max(10px,env(safe-area-inset-top))}
+#hud{bottom:max(12px,env(safe-area-inset-bottom));display:flex;gap:10px;align-items:center}
+#hud div{flex:1}
+#fire{width:96px;height:96px;border-radius:50%;background:#fff;border:8px solid #ffe14d}
+#aim{position:absolute;left:50%;top:50%;width:54px;height:54px;margin:-27px;border:4px solid #fff;border-radius:50%;box-shadow:0 0 0 2px #000}
+#msg{position:absolute;top:60%;width:100%;text-align:center;font-size:28px;font-weight:900;text-shadow:0 2px 6px #000}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<div id="game">
+  <div class="bar" id="top"></div>
+  <div id="aim"></div>
+  <div id="msg"></div>
+  <div class="bar" id="hud"><div id="me"></div><button id="again" hidden>Play again</button><button id="reload">Reload</button><button id="fire" aria-label="Fire"></button></div>
+</div>
+<div id="flash"></div>
+<div class="screen" id="menu">
+  <h1>Glow Tag</h1>
+  <p>Laser tag for 2 to 4 phones. Each player wears the colour the game gives them.</p>
+  <input id="name" placeholder="Your name" maxlength="10">
+  <button id="host">Create a room</button>
+  <input id="code" placeholder="Room code" maxlength="5" autocapitalize="characters">
+  <button id="join">Join room</button>
+  <p id="status" role="status"></p>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const COLORS=[['Red','#ff2b2b',0],['Green','#19d94a',130],['Blue','#1e6bff',220],['Pink','#ff2bc2',315]];
+let peer,hostConn,conns={},players={},myId,isHost=false,ammo=10,busy=false,left=180,audio;
+const canvas=document.createElement('canvas');canvas.width=canvas.height=24;
+const ctx=canvas.getContext('2d',{willReadFrequently:true});
+
+function beep(f,d=.1){try{const o=audio.createOscillator(),g=audio.createGain();o.type='square';o.frequency.value=f;g.gain.value=.08;o.connect(g);g.connect(audio.destination);o.start();o.stop(audio.currentTime+d)}catch(e){}}
+function say(t){$('msg').textContent=t;clearTimeout(say.t);say.t=setTimeout(()=>$('msg').textContent='',1500)}
+function flash(c){const f=$('flash');f.style.background=c;f.style.opacity=.5;setTimeout(()=>f.style.opacity=0,120)}
+
+async function camera(){
+  audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();
+  if($('cam').srcObject)return;
+  $('cam').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:640}},audio:false});
+  await $('cam').play();
+  navigator.wakeLock?.request('screen').catch(()=>{});
+}
+async function begin(hosting){
+  $('status').textContent='Connecting…';
+  $('host').disabled=$('join').disabled=true;
+  try{await camera()}catch(e){return fail('Camera blocked. Open the https link in Chrome or Safari and allow the camera.')}
+  isHost=hosting;
+  const code=hosting?Math.random().toString(36).slice(2,7).toUpperCase():$('code').value.trim().toUpperCase();
+  if(!code)return fail('Type the room code first.');
+  peer=hosting?new Peer('glowtag-'+code):new Peer();
+  peer.on('error',e=>fail('Could not connect ('+e.type+'). Check the code and internet, then try again.'));
+  peer.on('open',id=>{
+    myId=id;const name=$('name').value.trim()||'Player';
+    if(hosting){
+      addPlayer(id,name);enter(code);
+      peer.on('connection',c=>{
+        c.on('data',d=>{
+          if(d.t==='join'){if(Object.keys(players).length>=4){c.send({t:'full'});return}conns[c.peer]=c;addPlayer(c.peer,d.name)}
+          else handle(c.peer,d);
+        });
+        c.on('close',()=>{delete conns[c.peer];delete players[c.peer];sync()});
+      });
+      setInterval(()=>{if(left>0&&Object.keys(players).length>1){left--;sync()}},1000);
+    }else{
+      hostConn=peer.connect('glowtag-'+code,{reliable:true});
+      hostConn.on('open',()=>{hostConn.send({t:'join',name});enter(code)});
+      hostConn.on('data',receive);
+      hostConn.on('close',()=>say('Host left. Reload the page.'));
+    }
+  });
+}
+function fail(t){$('status').textContent=t;$('host').disabled=$('join').disabled=false;peer?.destroy()}
+function enter(code){$('menu').style.display='none';$('game').style.display='block';game.code=code;render()}
+const game={code:''};
+
+// Host keeps the score
+function addPlayer(id,name){
+  const used=Object.values(players).map(p=>p.c);
+  players[id]={name,c:[0,1,2,3].find(i=>!used.includes(i)),hp:100,score:0};sync();
+}
+function sync(){const d={t:'state',players,left};Object.values(conns).forEach(c=>c.send(d));render()}
+function tell(id,d){id===myId?receive(d):conns[id]?.send(d)}
+function handle(id,d){
+  if(d.t!=='shot'||left<=0||Object.keys(players).length<2||!players[id]||players[id].hp<=0)return;
+  const tid=Object.keys(players).find(k=>k!==id&&players[k].c===d.c&&players[k].hp>0);
+  if(!tid)return;
+  const t=players[tid];t.hp-=20;tell(id,{t:'scored',out:t.hp<=0,name:t.name});tell(tid,{t:'hit'});
+  if(t.hp<=0){players[id].score++;setTimeout(()=>{t.hp=100;sync()},5000)}
+  sync();
+}
+function receive(d){
+  if(d.t==='state'){players=d.players;left=d.left;render()}
+  if(d.t==='hit'){flash('#f00');beep(110,.3);navigator.vibrate?.(200)}
+  if(d.t==='scored'){say(d.out?'You tagged out '+d.name:'Hit '+d.name);beep(880)}
+  if(d.t==='full')say('Room is full. Reload the page.');
+}
+function render(){
+  const list=Object.values(players),me=players[myId];
+  const top=$('top');top.textContent='Room '+game.code+' | '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0')+(list.length<2?' | waiting for friends':'');
+  list.forEach(p=>{const s=document.createElement('div');s.style.color=COLORS[p.c][1];s.textContent=p.name+' ('+COLORS[p.c][0]+'): '+p.score;top.append(s)});
+  if(me){$('me').textContent='Wear '+COLORS[me.c][0]+' | Health '+me.hp+' | Ammo '+ammo;$('me').style.color=COLORS[me.c][1]}
+  $('again').hidden=!(isHost&&left<=0);
+  if(left<=0){const best=Math.max(...list.map(p=>p.score));$('msg').textContent='Time. Top: '+list.filter(p=>p.score===best).map(p=>p.name).join(', ')}
+  else if($('msg').textContent.startsWith('Time.'))$('msg').textContent=''
+}
+
+// Which player colour is under the crosshair?
+function seen(){
+  const v=$('cam'),s=Math.min(v.videoWidth,v.videoHeight)*.08;
+  if(!s)return -1;
+  ctx.drawImage(v,(v.videoWidth-s)/2,(v.videoHeight-s)/2,s,s,0,0,24,24);
+  const px=ctx.getImageData(0,0,24,24).data,n=[0,0,0,0];
+  for(let i=0;i<px.length;i+=4){
+    const r=px[i]/255,g=px[i+1]/255,b=px[i+2]/255,max=Math.max(r,g,b),d=max-Math.min(r,g,b);
+    if(max<.25||d/max<.55)continue;
+    let h=max===r?(g-b)/d:max===g?(b-r)/d+2:(r-g)/d+4;h=(h*60+360)%360;
+    COLORS.forEach((c,k)=>{const diff=Math.abs(h-c[2]);if(Math.min(diff,360-diff)<(k?22:12))n[k]++});
+  }
+  const k=n.indexOf(Math.max(...n));return n[k]>140?k:-1;
+}
+setInterval(()=>{const k=seen(),me=players[myId];$('aim').style.borderColor=k>=0&&me&&k!==me.c?COLORS[k][1]:'#fff'},200);
+
+function reload(){if(busy)return;busy=true;say('Reloading');setTimeout(()=>{ammo=10;busy=false;render()},1500)}
+let last=0;
+$('fire').onpointerdown=()=>{
+  const me=players[myId];
+  if(!me||me.hp<=0||left<=0||busy||Date.now()-last<300)return;
+  if(!ammo)return reload();
+  last=Date.now();ammo--;beep(440,.06);flash('#ffe14d');
+  const c=seen();
+  if(c>=0){const d={t:'shot',c};isHost?handle(myId,d):hostConn.send(d)}
+  render();
+};
+$('reload').onclick=reload;
+$('again').onclick=()=>{left=180;Object.values(players).forEach(p=>{p.score=0;p.hp=100});$('msg').textContent='';sync()};
+$('host').onclick=()=>begin(true);
+$('join').onclick=()=>begin(false);
+</script>
+</body>
+</html>
