@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>Glow Tag</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none;touch-action:manipulation}
 body{font:16px system-ui,sans-serif;background:#171233;color:#fff;height:100vh;height:100dvh;overflow:hidden}
@@ -18,9 +20,27 @@ button{background:#ffe14d;color:#171233}
 #game{position:fixed;inset:0;display:none}
 .bar{position:absolute;left:12px;right:12px;background:#171233cc;padding:10px;border-radius:8px}
 #top{top:max(10px,env(safe-area-inset-top))}
-#hud{bottom:max(12px,env(safe-area-inset-bottom));display:flex;gap:10px;align-items:center}
-#hud div{flex:1}
-#fire{width:96px;height:96px;border-radius:50%;background:#fff;border:8px solid #ffe14d}
+#hud{bottom:max(12px,env(safe-area-inset-bottom))}
+#row{display:flex;gap:12px;align-items:center}
+#weapon{flex:1;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+#ammo{display:flex;gap:3px;width:100%;height:14px}
+#ammo i{flex:1;background:#ffe14d;border-radius:2px}
+#ammo i.off{background:#ffffff33}
+#ammo.loading i{animation:load .15s forwards;background:#ffffff33}
+#reload{padding:8px 14px}
+@keyframes load{to{background:#19d94a}}
+#ammo.loading i:nth-child(1){animation-delay:0.000s}
+#ammo.loading i:nth-child(2){animation-delay:0.135s}
+#ammo.loading i:nth-child(3){animation-delay:0.270s}
+#ammo.loading i:nth-child(4){animation-delay:0.405s}
+#ammo.loading i:nth-child(5){animation-delay:0.540s}
+#ammo.loading i:nth-child(6){animation-delay:0.675s}
+#ammo.loading i:nth-child(7){animation-delay:0.810s}
+#ammo.loading i:nth-child(8){animation-delay:0.945s}
+#ammo.loading i:nth-child(9){animation-delay:1.080s}
+#ammo.loading i:nth-child(10){animation-delay:1.215s}
+#fire{width:104px;height:104px;flex:none;border-radius:50%;background:#ff3b30;color:#fff;border:8px solid #fff;font-size:22px;font-weight:900}
+#fire:active{transform:scale(.88)}
 #aim{position:absolute;left:50%;top:50%;width:54px;height:54px;margin:-27px;border:4px solid #fff;border-radius:50%;box-shadow:0 0 0 2px #000}
 #msg{position:absolute;top:60%;width:100%;text-align:center;font-size:28px;font-weight:900;text-shadow:0 2px 6px #000}
 </style>
@@ -31,7 +51,19 @@ button{background:#ffe14d;color:#171233}
   <div class="bar" id="top"></div>
   <div id="aim"></div>
   <div id="msg"></div>
-  <div class="bar" id="hud"><div id="me"></div><button id="again" hidden>Play again</button><button id="reload">Reload</button><button id="fire" aria-label="Fire"></button></div>
+  <div class="bar" id="hud">
+    <div id="me"></div>
+    <div id="row">
+      <div id="weapon">
+        <svg id="gun" viewBox="0 0 64 36" width="84" height="47" aria-hidden="true"><path fill="#fff" d="M4 6h44l4 4h8v8H38l-4 4h-8l-4 12H10l4-14H4z"/><path fill="#ffe14d" d="M12 10h26v4H12zM54 12h8v4h-8z"/></svg>
+        <div>Blaster <b id="count"></b></div>
+        <div id="ammo"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <button id="reload">Reload</button>
+        <button id="again" hidden>Play again</button>
+      </div>
+      <button id="fire">FIRE</button>
+    </div>
+  </div>
 </div>
 <div id="flash"></div>
 <div class="screen" id="menu">
@@ -64,7 +96,10 @@ async function camera(){
 async function begin(hosting){
   $('status').textContent='Connecting…';
   $('host').disabled=$('join').disabled=true;
-  try{await camera()}catch(e){return fail('Camera blocked. Open the https link in Chrome or Safari and allow the camera.')}
+  try{await camera()}catch(e){
+    const why=location.protocol!=='https:'?'This page was not opened from an https link.':!navigator.mediaDevices?'This browser cannot use the camera here.':({NotAllowedError:'This site or your phone is blocking the camera.',NotReadableError:'Another app is using the camera. Close it and retry.',NotFoundError:'No camera found.'})[e.name]||e.message;
+    return fail('Camera error: '+why+' ('+e.name+')');
+  }
   isHost=hosting;
   const code=hosting?Math.random().toString(36).slice(2,7).toUpperCase():$('code').value.trim().toUpperCase();
   if(!code)return fail('Type the room code first.');
@@ -119,41 +154,62 @@ function render(){
   const list=Object.values(players),me=players[myId];
   const top=$('top');top.textContent='Room '+game.code+' | '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0')+(list.length<2?' | waiting for friends':'');
   list.forEach(p=>{const s=document.createElement('div');s.style.color=COLORS[p.c][1];s.textContent=p.name+' ('+COLORS[p.c][0]+'): '+p.score;top.append(s)});
-  if(me){$('me').textContent='Wear '+COLORS[me.c][0]+' | Health '+me.hp+' | Ammo '+ammo;$('me').style.color=COLORS[me.c][1]}
+  if(me){$('me').textContent='Wear '+COLORS[me.c][0]+' | Health '+me.hp;$('me').style.color=COLORS[me.c][1]}
+  $('count').textContent=busy?'reloading':ammo+'/10';
+  $('ammo').classList.toggle('loading',busy);
+  [...$('ammo').children].forEach((e,i)=>e.classList.toggle('off',i>=ammo));
   $('again').hidden=!(isHost&&left<=0);
   if(left<=0){const best=Math.max(...list.map(p=>p.score));$('msg').textContent='Time. Top: '+list.filter(p=>p.score===best).map(p=>p.name).join(', ')}
   else if($('msg').textContent.startsWith('Time.'))$('msg').textContent=''
 }
 
 // Which player colour is under the crosshair?
+let model,person=null,seenAt=0;
+async function detect(){
+  const v=$('cam');
+  try{
+    if(!model&&v.videoWidth){say('Loading person detector…');model=await cocoSsd.load({base:'lite_mobilenet_v2'});say('Ready')}
+    if(model){
+      const x=v.videoWidth/2,y=v.videoHeight/2;
+      const found=await model.detect(v,6,.45);
+      person=found.find(o=>o.class==='person'&&x>=o.bbox[0]&&x<=o.bbox[0]+o.bbox[2]&&y>=o.bbox[1]&&y<=o.bbox[1]+o.bbox[3]);
+      seenAt=Date.now();
+    }
+  }catch(e){say('Detector failed. Check internet.')}
+  setTimeout(detect,120);
+}
+detect();
 function seen(){
-  const v=$('cam'),s=Math.min(v.videoWidth,v.videoHeight)*.08;
-  if(!s)return -1;
-  ctx.drawImage(v,(v.videoWidth-s)/2,(v.videoHeight-s)/2,s,s,0,0,24,24);
+  const v=$('cam');
+  if(!person||Date.now()-seenAt>1000)return -1;
+  const others=Object.keys(players).filter(k=>k!==myId);
+  if(others.length===1)return players[others[0]].c;
+  const [x,y,w,h]=person.bbox;
+  ctx.drawImage(v,x+w*.25,y+h*.2,w*.5,h*.35,0,0,24,24);
   const px=ctx.getImageData(0,0,24,24).data,n=[0,0,0,0];
   for(let i=0;i<px.length;i+=4){
     const r=px[i]/255,g=px[i+1]/255,b=px[i+2]/255,max=Math.max(r,g,b),d=max-Math.min(r,g,b);
     if(max<.25||d/max<.55)continue;
     let h=max===r?(g-b)/d:max===g?(b-r)/d+2:(r-g)/d+4;h=(h*60+360)%360;
-    COLORS.forEach((c,k)=>{const diff=Math.abs(h-c[2]);if(Math.min(diff,360-diff)<(k?22:12))n[k]++});
+    COLORS.forEach((c,k)=>{if(!others.some(id=>players[id].c===k))return;const diff=Math.abs(h-c[2]);if(Math.min(diff,360-diff)<(k?22:12))n[k]++});
   }
-  const k=n.indexOf(Math.max(...n));return n[k]>140?k:-1;
+  const k=n.indexOf(Math.max(...n));return n[k]>60?k:-1;
 }
 setInterval(()=>{const k=seen(),me=players[myId];$('aim').style.borderColor=k>=0&&me&&k!==me.c?COLORS[k][1]:'#fff'},200);
 
-function reload(){if(busy)return;busy=true;say('Reloading');setTimeout(()=>{ammo=10;busy=false;render()},1500)}
+function reload(){if(busy)return;busy=true;say('Reloading');render();beep(220);setTimeout(()=>{ammo=10;busy=false;render()},1500)}
 let last=0;
 $('fire').onpointerdown=()=>{
   const me=players[myId];
   if(!me||me.hp<=0||left<=0||busy||Date.now()-last<300)return;
   if(!ammo)return reload();
-  last=Date.now();ammo--;beep(440,.06);flash('#ffe14d');
+  last=Date.now();ammo--;$('gun').animate([{transform:'translateX(-10px) rotate(-12deg)'},{transform:'none'}],180);beep(440,.06);flash('#ffe14d');
   const c=seen();
   if(c>=0){const d={t:'shot',c};isHost?handle(myId,d):hostConn.send(d)}
   render();
 };
 $('reload').onclick=reload;
-$('again').onclick=()=>{left=180;Object.values(players).forEach(p=>{p.score=0;p.hp=100});$('msg').textContent='';sync()};
+$('again').onclick=()=>{left=180;ammo=10;Object.values(players).forEach(p=>{p.score=0;p.hp=100});$('msg').textContent='';sync()};
 $('host').onclick=()=>begin(true);
 $('join').onclick=()=>begin(false);
 </script>
